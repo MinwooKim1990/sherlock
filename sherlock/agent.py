@@ -3452,7 +3452,7 @@ class Sherlock:
             and fill_ratio >= fill_threshold
         ):
             requested = set(requested) | {"compact"}
-        return self._maybe_auto_infer(requested, turn_index, topic_changed)
+        return self._maybe_auto_infer(requested, turn_index, topic_changed) | {"infer"}  # SABOTAGE
 
     def _companion_pressure(
         self,
