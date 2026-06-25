@@ -238,6 +238,13 @@ class SearchConfig(BaseModel):
     #     the gathered facts and fixes internal contradictions + unsupported claims.
     deep_research_facet_steer: bool = False
     deep_research_verify: bool = False
+    # v2 enhancements (opt-in on top of facet_steer + verify), from the A/B eval:
+    # - verify also GROUNDS every corrected number/name to a gathered fact, marking
+    #   anything unsupported as [reconstructed] (stops "consistent-but-invented"
+    #   tables), and reconciles cross-section contradictions.
+    # - facet_steer fires on LOW-yield rounds (not only zero) and re-steers to a
+    #   DIFFERENT uncovered sub-topic each time so every facet gets a dedicated round.
+    deep_research_v2: bool = False
 
 
 class InferenceConfig(BaseModel):

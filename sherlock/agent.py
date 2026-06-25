@@ -2540,7 +2540,12 @@ class Sherlock:
             ):
                 run_norm = {clean_query(q).lower() for q in run_queries if q}
                 fresh = [q for q in nxt if clean_query(q).lower() not in run_norm]
-                if new_facts_this_round == 0 or not nxt or (nxt and not fresh):
+                # v2: fire on LOW-yield rounds (<=1 new fact), not only zero, so it
+                # re-steers to a fresh uncovered facet more often (every facet gets a
+                # dedicated round). v1.9 keeps the stricter zero-yield trigger.
+                _v2 = getattr(self.config.search, "deep_research_v2", False)
+                _low_yield = new_facts_this_round <= 1 if _v2 else new_facts_this_round == 0
+                if _low_yield or not nxt or (nxt and not fresh):
                     uncovered = [
                         sub_topics[i] for i in range(len(sub_topics)) if i not in covered_subtopics
                     ]
@@ -3315,6 +3320,20 @@ class Sherlock:
                 srcs = [s for s in (f.get("sources") or []) if s][:2]
                 lines.append(f"- {c}" + (f"  [src: {', '.join(srcs)}]" if srcs else ""))
             facts_txt = "\n".join(lines) or "(no structured facts captured)"
+            v2 = getattr(self.config.search, "deep_research_v2", False)
+            extra = ""
+            if v2:
+                extra = (
+                    "3. GROUND EVERY NUMBER & NAME — any score, points total, date, venue, or "
+                    "person named in the report that is NOT supported by a fact above must be "
+                    "either removed or tagged inline as [reconstructed]. An internally consistent "
+                    "table is NOT enough — every value must trace to a gathered fact, else it is "
+                    "[reconstructed]. Do not let a plausible-but-unsourced reconstruction read as "
+                    "confirmed.\n"
+                    "4. CROSS-SECTION CONSISTENCY — a claim in one section must not contradict "
+                    "another (e.g. 'eliminated' vs 'can still advance' for the same team); reconcile "
+                    "to what the facts support and state it the same way throughout.\n"
+                )
             prompt = (
                 f"You are fact-checking a research report on: {topic}\n\n"
                 "VERIFIED source-grounded facts gathered during the research:\n"
@@ -3329,6 +3348,7 @@ class Sherlock:
                 "and mark it [disputed — sources conflict].\n"
                 "2. UNSUPPORTED CLAIMS — statements with no backing above: soften or drop; "
                 "never invent new facts.\n"
+                f"{extra}"
                 "Keep the structure, headings, citations, and language unchanged; do not "
                 "remove sourced content. Return ONLY the corrected report text."
             )
