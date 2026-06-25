@@ -2638,6 +2638,13 @@ class Sherlock:
         answer = self._synthesize_research(
             conv_id, research_id, topic, extra_context, lang_hint=lang_hint, state=state
         )
+        # v2.1: one-shot reflexion gate — read the draft, fill ONE unsearched gap,
+        # re-synthesize (at most once). Runs BEFORE verify so verify cleans the final.
+        if getattr(self.config.search, "deep_research_reflect", False):
+            answer = self._reflect_and_expand(
+                conv_id, research_id, topic, answer, state, sub_topics, run_queries,
+                extra_context, lang_hint, rnd, max_rounds, timeout_s, rpr,
+            )
         # v1.9 (B): final consistency + grounding verification pass (opt-in).
         if getattr(self.config.search, "deep_research_verify", False):
             answer = self._verify_research_report(answer, state, topic, research_id)
@@ -3296,6 +3303,93 @@ class Sherlock:
             # INTO the longer one. Only tag the URL at its true end.
             text = re.sub(re.escape(u) + r"(?![^\s)\]>'\"»])", u + " (unverified)", text)
         return text, bad
+
+    def _reflect_gaps(self, answer: str, sub_topics: list, run_queries: list, topic: str) -> list:
+        """v2.1: LLM-1 reads the DRAFT once and names FILLABLE gaps — a sub-topic
+        left thin/empty in the draft that was NOT already searched. Returns up to 3
+        targeted search queries (unsearched only), or [] if the draft is complete."""
+        try:
+            from sherlock.jsonish import chat_json_with_retry
+            from sherlock.tools.web_search import clean_query
+
+            run_norm = {clean_query(q).lower() for q in (run_queries or []) if q}
+            subs = "\n".join(f"- {s}" for s in (sub_topics or [])[:12]) or "(none)"
+            searched = (
+                "\n".join(f"- {q}" for q in list(dict.fromkeys(run_queries or []))[:20]) or "(none)"
+            )
+            prompt = (
+                f"You are reviewing a DRAFT research report on: {topic}\n\n"
+                f"Intended sub-topics:\n{subs}\n\n"
+                f"Queries already searched (do NOT repeat these):\n{searched}\n\n"
+                f"DRAFT:\n{answer or ''}\n\n"
+                "Is this draft complete enough to send to the user, or are there FILLABLE gaps "
+                "— a sub-topic left empty/thin that we have NOT already searched above? "
+                "Return STRICT JSON only:\n"
+                '{"complete": true|false, "queries": ["...", "..."]}\n'
+                "If complete, queries must be []. Otherwise give up to 3 SPECIFIC search queries "
+                "targeting the empty/thin sub-topics, and ONLY things not already searched. "
+                "JSON only, no prose."
+            )
+            parsed, _ = chat_json_with_retry(
+                self._provider, [ChatMessage(role="user", content=prompt)], want=dict
+            )
+            if not isinstance(parsed, dict) or parsed.get("complete"):
+                return []
+            qs = [clean_query(str(q)) for q in (parsed.get("queries") or []) if str(q).strip()]
+            return [q for q in qs if q and q.lower() not in run_norm][:3]
+        except Exception:
+            return []
+
+    def _reflect_and_expand(
+        self, conv_id, research_id, topic, answer, state, sub_topics, run_queries,
+        extra_context, lang_hint, rnd, max_rounds, timeout_s, rpr,
+    ) -> str:
+        """v2.1 reflexion (fires AT MOST ONCE): if the draft has fillable, unsearched
+        gaps and round budget remains, run ONE targeted gap-fill search pass, fold the
+        new material into the synthesis context, and re-synthesize. No re-check after
+        expanding. Best-effort; returns the draft unchanged on failure / no gaps."""
+        if rnd >= max_rounds:
+            return answer
+        engine = self._deep_research_engine()
+        if engine is None:
+            return answer
+        try:
+            gaps = self._reflect_gaps(answer, sub_topics, run_queries, topic)
+            if not gaps:
+                return answer
+            lines: list[str] = []
+            used: list[str] = []
+            r = rnd
+            for q in gaps:
+                if r >= max_rounds:
+                    break
+                r += 1
+                used.append(q)
+                try:
+                    res = self._bounded(engine.search, timeout_s, q, max_results=rpr) or []
+                except Exception:
+                    continue
+                for h in res:
+                    if not isinstance(h, dict) or h.get("error"):
+                        continue
+                    title = h.get("title", "") or ""
+                    url = h.get("url", "") or ""
+                    snip = (h.get("content") or h.get("snippet") or "")[:400]
+                    if title or snip:
+                        lines.append(f"[gap-fill: {q}] {title} — {url}: {snip}")
+            self._emit(
+                "deep_research.reflect_expand",
+                "system",
+                {"research_id": research_id, "gaps": used, "fragments_added": len(lines)},
+            )
+            if not lines:
+                return answer
+            augmented = list(extra_context or []) + lines
+            return self._synthesize_research(
+                conv_id, research_id, topic, augmented, lang_hint=lang_hint, state=state
+            )
+        except Exception:
+            return answer
 
     def _verify_research_report(
         self, report: str, state: dict | None, topic: str, research_id: str = ""

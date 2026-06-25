@@ -245,6 +245,11 @@ class SearchConfig(BaseModel):
     # - facet_steer fires on LOW-yield rounds (not only zero) and re-steers to a
     #   DIFFERENT uncovered sub-topic each time so every facet gets a dedicated round.
     deep_research_v2: bool = False
+    # v2.1 (built on v1.9, independent of v2): one-shot reflexion gate. After
+    # synthesis, LLM-1 reads the DRAFT and, if a sub-topic is left thin/empty AND was
+    # NOT already searched and round budget remains, runs ONE targeted gap-fill pass
+    # and re-synthesizes. Fires at most once — no re-check after expanding.
+    deep_research_reflect: bool = False
 
 
 class InferenceConfig(BaseModel):
