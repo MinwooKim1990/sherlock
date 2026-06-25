@@ -250,6 +250,17 @@ class SearchConfig(BaseModel):
     # NOT already searched and round budget remains, runs ONE targeted gap-fill pass
     # and re-synthesizes. Fires at most once — no re-check after expanding.
     deep_research_reflect: bool = False
+    # v3 (DEFAULT ON since the blind-judge eval; set False to opt out and restore
+    # the pre-v3 baseline synthesis): the consolidation from the A/B
+    # eval. Keeps the BASELINE round loop — NO facet/aggressive steer and NO
+    # reflexion (both hurt or were unproven) — and adds ONE strong final EDITOR
+    # pass that (a) grounds every number/name to a gathered fact ([reconstructed]
+    # otherwise), (b) enforces cross-section AND temporal consistency (no event
+    # both 'played' and 'upcoming'; no 'eliminated' vs 'can still advance' for one
+    # entity), (c) DELETES hollow punt sections ("no data — consult the official
+    # site"), and (d) leads with a direct verdict. Editor-only: the synthesis
+    # paths are untouched, so OFF is byte-identical to baseline.
+    deep_research_v3: bool = True
 
 
 class InferenceConfig(BaseModel):

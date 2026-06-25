@@ -2645,8 +2645,12 @@ class Sherlock:
                 conv_id, research_id, topic, answer, state, sub_topics, run_queries,
                 extra_context, lang_hint, rnd, max_rounds, timeout_s, rpr,
             )
-        # v1.9 (B): final consistency + grounding verification pass (opt-in).
-        if getattr(self.config.search, "deep_research_verify", False):
+        # v1.9 (B) / v3: final editor pass — consistency + grounding (and, for v3,
+        # temporal consistency + anti-hollow + verdict-first). v3 needs no steering
+        # or reflexion, so this pass is the ONLY thing it turns on.
+        if getattr(self.config.search, "deep_research_verify", False) or getattr(
+            self.config.search, "deep_research_v3", False
+        ):
             answer = self._verify_research_report(answer, state, topic, research_id)
         if stop_reason == "search_engine_error":
             if not state["confirmed_facts"]:
@@ -3415,8 +3419,10 @@ class Sherlock:
                 lines.append(f"- {c}" + (f"  [src: {', '.join(srcs)}]" if srcs else ""))
             facts_txt = "\n".join(lines) or "(no structured facts captured)"
             v2 = getattr(self.config.search, "deep_research_v2", False)
+            v3 = getattr(self.config.search, "deep_research_v3", False)
             extra = ""
-            if v2:
+            if v2 or v3:
+                # Grounding + cross-section consistency (shared by v2 and v3).
                 extra = (
                     "3. GROUND EVERY NUMBER & NAME — any score, points total, date, venue, or "
                     "person named in the report that is NOT supported by a fact above must be "
@@ -3428,6 +3434,39 @@ class Sherlock:
                     "another (e.g. 'eliminated' vs 'can still advance' for the same team); reconcile "
                     "to what the facts support and state it the same way throughout.\n"
                 )
+            if v3:
+                # v3 editor pass: temporal consistency + anti-hollow + verdict-first.
+                extra += (
+                    "5. TEMPORAL CONSISTENCY — the gathered facts reflect the LATEST known "
+                    "state. Anything the facts show as already happened (a match played, a "
+                    "result decided) must NEVER also be written as upcoming, 'remaining', or "
+                    "'still to play'. Resolve every tense to the latest state so the whole "
+                    "document agrees on what has and hasn't happened. Also RE-DERIVE every "
+                    "computed figure from its own components and fix any mismatch: a difference "
+                    "= the parts (e.g. goals-for 2, goals-against 3 → goal difference −1, never "
+                    "0); a total = its summands. A figure that disagrees with its own parts is "
+                    "wrong — correct it.\n"
+                    "6. REMOVE ONLY FILLER — DELETE a section ONLY when its ENTIRE body is a "
+                    "non-answer (e.g. 'no specific data was confirmed', 'consult the official "
+                    "site', 'check closer to the date'). Any section containing even ONE "
+                    "concrete sourced fact MUST be kept IN FULL, word for word — do NOT "
+                    "summarize, condense, shorten, or reword substantive content. Removing the "
+                    "few pure-filler sections is the only deletion allowed.\n"
+                    "7. PREPEND A VERDICT — ADD (replacing nothing) a 2-4 sentence direct answer "
+                    "to the user's actual question as a short lead paragraph at the very top, "
+                    "then keep ALL the detailed sections below it.\n"
+                )
+            tail = (
+                "Output the COMPLETE report with every substantive sentence and every citation "
+                "preserved VERBATIM — your only changes: prepend the verdict lead, delete the "
+                "pure-filler sections, and fix contradictions/ungrounded values inline. The "
+                "result MUST stay about as long as the input (only deleted filler is gone). Do "
+                "NOT rewrite, summarize, or shorten. Invent no facts and no URLs. Return ONLY "
+                "the report text."
+                if v3
+                else "Keep the structure, headings, citations, and language unchanged; do not "
+                "remove sourced content. Return ONLY the corrected report text."
+            )
             prompt = (
                 f"You are fact-checking a research report on: {topic}\n\n"
                 "VERIFIED source-grounded facts gathered during the research:\n"
@@ -3443,8 +3482,7 @@ class Sherlock:
                 "2. UNSUPPORTED CLAIMS — statements with no backing above: soften or drop; "
                 "never invent new facts.\n"
                 f"{extra}"
-                "Keep the structure, headings, citations, and language unchanged; do not "
-                "remove sourced content. Return ONLY the corrected report text."
+                f"{tail}"
             )
             resp = self._provider.chat([ChatMessage(role="user", content=prompt)])
             out = (getattr(resp, "text", "") or "").strip()
@@ -3452,10 +3490,12 @@ class Sherlock:
             self._emit(
                 "deep_research.verified",
                 "llm1",
-                {"research_id": research_id, "changed": changed, "chars": len(out)},
+                {"research_id": research_id, "changed": changed, "chars": len(out), "v3": v3},
             )
-            # Guard against a refusal / truncation nuking the report.
-            return out if len(out) >= 0.6 * len(report) else report
+            # Guard against a refusal / truncation nuking the report. v3 intentionally
+            # prunes hollow sections, so it tolerates a larger shrink than v1.9/v2.
+            thresh = 0.45 if v3 else 0.6
+            return out if len(out) >= thresh * len(report) else report
         except Exception:
             return report
 
