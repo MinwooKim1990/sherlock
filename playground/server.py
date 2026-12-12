@@ -1297,16 +1297,31 @@ async def ws(websocket: WebSocket, sid: str):
     sess = SESSIONS.get(sid)
     if sess is None:
         await websocket.send_json({"type": "error", "data": {"message": "no such session"}})
-        await websocket.close()
+        await websocket.close(code=4404, reason="no such session")
         return
+
+    receive_task = asyncio.create_task(websocket.receive())
+    event_task = asyncio.create_task(sess.queue.get())
     try:
         while True:
-            event = await sess.queue.get()
-            await websocket.send_json(event)
-    except WebSocketDisconnect:
-        return
-    except Exception:
-        return
+            done, _ = await asyncio.wait(
+                {receive_task, event_task}, return_when=asyncio.FIRST_COMPLETED
+            )
+            if receive_task in done:
+                message = receive_task.result()
+                if message.get("type") == "websocket.disconnect":
+                    break
+                receive_task = asyncio.create_task(websocket.receive())
+            if event_task in done:
+                await websocket.send_json(event_task.result())
+                event_task = asyncio.create_task(sess.queue.get())
+    except (asyncio.CancelledError, WebSocketDisconnect, RuntimeError):
+        pass
+    finally:
+        for task in (receive_task, event_task):
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(receive_task, event_task, return_exceptions=True)
 
 
 @app.get("/")

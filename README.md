@@ -285,7 +285,7 @@ A single-page web app for **watching Sherlock think in real time** — the
 fastest way to verify the system end to end with real models.
 
 ```bash
-.venv/bin/python -m uvicorn playground.server:app --reload
+.venv/bin/python -m uvicorn playground.server:app --host 127.0.0.1 --port 8000
 # → open http://localhost:8000
 ```
 

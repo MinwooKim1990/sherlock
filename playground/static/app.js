@@ -581,8 +581,14 @@ function connectWS() {
   const ws = new WebSocket(`${proto}://${location.host}/ws/${mySid}`);
   S.ws = ws;
   ws.onopen = () => { if (S.sid === mySid) { $("wsStatus").textContent = "ws: live"; $("wsStatus").className = "text-green-400 whitespace-nowrap px-1"; } };
-  ws.onclose = () => {
+  ws.onclose = (event) => {
     if (S.sid !== mySid) return; // a new session superseded this socket → let it die
+    if (event.code === 4404) {
+      $("wsStatus").textContent = "ws: session expired";
+      $("wsStatus").className = "text-red-400 whitespace-nowrap px-1";
+      setThinking(false);
+      return; // the server restarted/evicted this session; never reconnect forever
+    }
     $("wsStatus").textContent = "ws: reconnecting…"; $("wsStatus").className = "text-amber-400 whitespace-nowrap px-1";
     setTimeout(() => { if (S.sid === mySid) connectWS(); }, 2000);
   };
